@@ -38,6 +38,8 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.DefaultTimeBar
+import androidx.media3.ui.TimeBar
 import androidx.media3.ui.AspectRatioFrameLayout
 import dev.openstream.tv.R
 import dev.openstream.tv.BuildConfig
@@ -53,6 +55,8 @@ import dev.openstream.tv.local.LocalControlServer
 import dev.openstream.tv.player.PlaybackDiagnostics
 import dev.openstream.tv.player.PlayerFactory
 import dev.openstream.tv.player.RecoveryDelayPolicy
+import dev.openstream.tv.player.VodAudioPolicy
+import dev.openstream.tv.player.VodSeekPosition
 import java.util.Locale
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
@@ -73,6 +77,13 @@ class PlayerActivity : ComponentActivity() {
     private var playbackSourceId: String? = null
     private var touchControls: LinearLayout? = null
     private var playPause: Button? = null
+    private var vodTimeBar: DefaultTimeBar? = null
+    private var vodElapsed: TextView? = null
+    private var vodTotal: TextView? = null
+    private var vodSeekHint: TextView? = null
+    private var vodScrubPlayer: Player? = null
+    private var vodControlsIntroduced = false
+    private val dismissIntroControls = Runnable { hideTvControls() }
     private val vodHistory by lazy { VodHistory(this) }
     private var vodPositionMs = 0L
     private var vodLastSavedMs = 0L
@@ -81,6 +92,8 @@ class PlayerActivity : ComponentActivity() {
     private var vodCompleted = false
     private var resumeDialog: AlertDialog? = null
     private var vodErrorDialog: AlertDialog? = null
+    private var vodPreferPcm = !BuildConfig.IS_MOBILE
+    private var vodAudioRecoveryAttempted = false
     private val subtitleId get() = intent.getStringExtra(EXTRA_VOD_SUBTITLE_ID) ?: channels.getOrNull(index)?.id
     private var playlistReceiverRegistered = false
     private var player: ExoPlayer? = null
@@ -109,6 +122,14 @@ class PlayerActivity : ComponentActivity() {
     private var numberCommitRunnable: Runnable? = null
     private var numberBuffer = ""
     private val fallbackChannelIds = ArrayDeque<String>()
+
+    private val vodProgressTick = object : Runnable {
+        override fun run() {
+            if (player == null || touchControls?.visibility != View.VISIBLE) return
+            refreshVodTimeBar()
+            retryHandler.postDelayed(this, VOD_PROGRESS_REFRESH_MS)
+        }
+    }
 
     private val playlistReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -193,6 +214,8 @@ class PlayerActivity : ComponentActivity() {
         val savedSource = repository.activePlaylistSource()
         playbackSourceId = intent.getStringExtra(EXTRA_SOURCE_ID) ?: savedSource?.id
         vodPositionMs = savedInstanceState?.getLong(EXTRA_VOD_POSITION) ?: 0L
+        vodPreferPcm = savedInstanceState?.getBoolean(VOD_PREFER_PCM, !BuildConfig.IS_MOBILE) ?: !BuildConfig.IS_MOBILE
+        vodAudioRecoveryAttempted = savedInstanceState?.getBoolean(VOD_AUDIO_RECOVERED) ?: false
         vodStarted = savedInstanceState?.getBoolean("vod_started") ?: false
         val vodUrl = intent.getStringExtra(EXTRA_VOD_URL)
         val channelId = savedInstanceState?.getString(EXTRA_CHANNEL_ID) ?: intent.getStringExtra(EXTRA_CHANNEL_ID)
@@ -239,6 +262,8 @@ class PlayerActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         player?.let(::captureVodPosition)
         outState.putLong(EXTRA_VOD_POSITION, vodPositionMs)
+        outState.putBoolean(VOD_PREFER_PCM, vodPreferPcm)
+        outState.putBoolean(VOD_AUDIO_RECOVERED, vodAudioRecoveryAttempted)
         outState.putBoolean("vod_started", vodStarted)
         outState.putString(EXTRA_CHANNEL_ID, channels.getOrNull(index)?.id)
         super.onSaveInstanceState(outState)
@@ -330,13 +355,23 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun addPlaybackControls(root: FrameLayout) {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(6))
+            setBackgroundColor(0xF0171717.toInt())
+            isClickable = true
+            isFocusable = false
+        }
+        if (isVod) addVodTimeBar(panel)
         val controls = LinearLayout(this).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            setBackgroundColor(0xE6171717.toInt())
+            orientation = LinearLayout.HORIZONTAL
         }
+        panel.addView(controls, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         fun control(text: String, description: String, weight: Float = 1f, click: () -> Unit): Button =
             action(text).apply {
+                id = View.generateViewId()
+                vodTimeBar?.let { nextFocusUpId = it.id }
                 contentDescription = description
                 setPadding(0, 0, 0, 0)
                 setOnClickListener { click() }
@@ -344,14 +379,14 @@ class PlayerActivity : ComponentActivity() {
             }
         control("‹", "Volver") { finish() }
         if (isVod) control("−10 s", "Retroceder 10 segundos") {
-            player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) }
+            skipVod(-10_000L)
         }
         else control("−", "Canal anterior") { play(index - 1) }
         playPause = control("▶", "Reproducir") {
             togglePlayback()
         }
         if (isVod) control("+10 s", "Avanzar 10 segundos") {
-            player?.let { it.seekTo(it.currentPosition + 10_000) }
+            skipVod(10_000L)
         }
         else {
             control("+", "Canal siguiente") { play(index + 1) }
@@ -366,28 +401,174 @@ class PlayerActivity : ComponentActivity() {
             control("Ajustes", "Ajustes del reproductor", 1.4f) {
                 startActivity(Intent(this, SettingsActivity::class.java))
             }
-            controls.visibility = View.GONE
+            panel.visibility = View.GONE
         }
-        touchControls = controls
-        root.addView(controls, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        playPause?.let { vodTimeBar?.nextFocusDownId = it.id }
+        touchControls = panel
+        root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         if (BuildConfig.IS_MOBILE) playerView.setOnClickListener {
-            controls.visibility = if (controls.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            if (controls.visibility == View.VISIBLE) showBanner(autoHide = true)
+            val show = panel.visibility != View.VISIBLE
+            if (!show) stopVodProgressUpdates()
+            panel.visibility = if (show) View.VISIBLE else View.GONE
+            if (show) {
+                startVodProgressUpdates()
+                showBanner(autoHide = true)
+            }
         }
+    }
+
+    private fun addVodTimeBar(panel: LinearLayout) {
+        val times = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), 0)
+        }
+        vodElapsed = label("0:00", 14f).also {
+            times.addView(it, LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        vodSeekHint = label(
+            if (BuildConfig.IS_MOBILE) "Arrastra para ir a otro punto" else "← / →  Mover    OK  Ir al punto",
+            13f,
+            secondary = true,
+        ).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+        }.also { times.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
+        vodTotal = label("–:––", 14f).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }.also { times.addView(it, LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT)) }
+        panel.addView(times, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        vodTimeBar = DefaultTimeBar(this).apply {
+            id = View.generateViewId()
+            contentDescription = "Posición de reproducción"
+            isEnabled = false
+            isFocusable = false
+            setKeyTimeIncrement(10_000L)
+            setPlayedColor(0xFF52CAFF.toInt())
+            setScrubberColor(0xFFF0FAFF.toInt())
+            setBufferedColor(0xFF567387.toInt())
+            setUnplayedColor(0xFF394550.toInt())
+            setOnFocusChangeListener { _, focused ->
+                setBackgroundColor(if (focused) 0xFF204358.toInt() else android.graphics.Color.TRANSPARENT)
+            }
+            addListener(object : TimeBar.OnScrubListener {
+                override fun onScrubStart(timeBar: TimeBar, position: Long) {
+                    vodScrubPlayer = player
+                    vodElapsed.showTimeBarText(vodTime(position))
+                }
+
+                override fun onScrubMove(timeBar: TimeBar, position: Long) {
+                    vodElapsed.showTimeBarText(vodTime(position))
+                }
+
+                override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
+                    val current = vodScrubPlayer
+                    vodScrubPlayer = null
+                    if (!canceled && current != null && current === player) {
+                        seekVodTo(current, position)
+                    }
+                }
+            })
+        }.also {
+            panel.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)))
+        }
+    }
+
+    private fun refreshVodTimeBar() {
+        val bar = vodTimeBar ?: return
+        val current = player
+        val duration = current?.duration?.takeIf { it > 0L }
+        val seekable = current != null && duration != null && canSeekVod(current)
+        bar.setDuration(duration ?: C.TIME_UNSET)
+        if (!seekable) {
+            bar.isEnabled = false
+            bar.isFocusable = false
+        } else {
+            bar.isFocusable = true
+            bar.isEnabled = true
+        }
+        vodSeekHint.showTimeBarText(when {
+            duration == null -> "Duración no disponible"
+            !seekable -> "Esta fuente no permite avanzar ni retroceder"
+            BuildConfig.IS_MOBILE -> "Arrastra para ir a otro punto"
+            else -> "← / →  Mover    OK  Ir al punto"
+        })
+        vodTotal.showTimeBarText(duration?.let(::vodTime) ?: "–:––")
+        val position = current?.currentPosition?.coerceIn(0L, duration ?: Long.MAX_VALUE) ?: 0L
+        if (vodScrubPlayer == null) {
+            bar.setPosition(position)
+            vodElapsed.showTimeBarText(vodTime(position))
+        }
+        bar.setBufferedPosition(current?.bufferedPosition?.coerceIn(0L, duration ?: Long.MAX_VALUE) ?: 0L)
+    }
+
+    private fun TextView?.showTimeBarText(value: String) {
+        if (this != null && !android.text.TextUtils.equals(text, value)) text = value
+    }
+
+    private fun startVodProgressUpdates() {
+        if (vodTimeBar == null || player == null || touchControls?.visibility != View.VISIBLE) return
+        retryHandler.removeCallbacks(vodProgressTick)
+        vodProgressTick.run()
+    }
+
+    private fun stopVodProgressUpdates() {
+        retryHandler.removeCallbacks(vodProgressTick)
+        vodScrubPlayer = null
+        vodTimeBar?.isEnabled = false
+    }
+
+    private fun canSeekVod(current: Player): Boolean =
+        isVod && current.isCurrentMediaItemSeekable &&
+            current.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+
+    private fun skipVod(deltaMs: Long) {
+        val current = player ?: return
+        seekVodTo(current, current.currentPosition + deltaMs)
+        if (touchControls?.visibility == View.VISIBLE) refreshVodTimeBar()
+    }
+
+    private fun seekVodTo(current: Player, positionMs: Long) {
+        val target = VodSeekPosition.clamp(positionMs, current.duration, canSeekVod(current)) ?: return
+        if (vodCompleted && target < current.duration) {
+            vodCompleted = false
+            vodLastSavedMs = 0L
+        }
+        vodPositionMs = target
+        current.seekTo(target)
     }
 
     private fun showTracks(type: Int) {
         val current = player ?: return
         val subtitles = type == C.TRACK_TYPE_TEXT
-        val tracks = current.currentTracks.groups
-            .filter { it.type == type }
+        val trackGroups = current.currentTracks.groups.filter { it.type == type }
+        val tracks = trackGroups
             .flatMap { group ->
                 (0 until group.length).filter(group::isTrackSupported).map { group to it }
             }
         val dialog = AlertDialog.Builder(this).setTitle(if (subtitles) "Subtítulos" else "Idioma de audio")
             .setNegativeButton("Cerrar", null)
+        if (!subtitles && isVod && !BuildConfig.IS_MOBILE) {
+            dialog.setNeutralButton(if (vodPreferPcm) "Salida automática" else "PCM compatible") { _, _ ->
+                if (player === current) {
+                    vodAudioRecoveryAttempted = true
+                    switchVodAudioOutput(!vodPreferPcm)
+                }
+            }
+        }
         if (tracks.isEmpty()) {
-            dialog.setMessage(if (subtitles) "No hay pistas de subtítulos disponibles." else "Las pistas de audio aún no están disponibles.").show()
+            val message = when {
+                subtitles -> "No hay pistas de subtítulos disponibles."
+                current.playbackState != Player.STATE_READY -> "Esperando a que carguen las pistas de audio."
+                trackGroups.isEmpty() -> "La fuente no ha proporcionado pistas de audio."
+                else -> {
+                    val codecs = trackGroups.flatMap { group ->
+                        (0 until group.length).mapNotNull { group.getTrackFormat(it).sampleMimeType }
+                    }.distinct().joinToString(", ") { it.substringAfter('/') }
+                    if (codecs.isBlank()) "Este dispositivo no puede reproducir las pistas disponibles."
+                    else "Este dispositivo no puede reproducir estas pistas: $codecs."
+                }
+            }
+            dialog.setMessage(message).show()
             return
         }
         val locale = Locale.forLanguageTag("es")
@@ -396,8 +577,10 @@ class PlayerActivity : ComponentActivity() {
             val language = format.language?.takeUnless { it.isBlank() || it.equals("und", true) }
                 ?.let { Locale.forLanguageTag(it.replace('_', '-')).getDisplayLanguage(locale) }
                 ?.takeIf(String::isNotBlank)
-            listOfNotNull(language, format.label?.takeIf { it.isNotBlank() && !it.equals(language, true) })
+            val label = listOfNotNull(language, format.label?.takeIf { it.isNotBlank() && !it.equals(language, true) })
                 .joinToString(" · ").ifBlank { "Idioma sin identificar" }
+            val codec = if (subtitles) null else format.sampleMimeType?.substringAfter('/')
+            listOfNotNull(label, codec).joinToString(" · ")
         }
         val counts = labels.groupingBy { it }.eachCount()
         val defaults = if (subtitles) listOf("Automático · preferencia de la app", "Desactivados") else listOf("Automático · preferencia de la app")
@@ -435,10 +618,13 @@ class PlayerActivity : ComponentActivity() {
     private fun showTvControls() {
         touchControls?.visibility = View.VISIBLE
         playerView.isFocusable = false
-        playPause?.requestFocus()
+        startVodProgressUpdates()
+        val bar = vodTimeBar
+        if (bar == null || !bar.isEnabled || !bar.requestFocus()) playPause?.requestFocus()
     }
 
     private fun hideTvControls() {
+        stopVodProgressUpdates()
         touchControls?.visibility = View.GONE
         playerView.isFocusable = true
         playerView.requestFocus()
@@ -537,7 +723,17 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         registerNetworkMonitor()
-        player = PlayerFactory.create(this, preferences, { currentDecoderOverride }, { currentAudioDecoderOverride }).also {
+        initializePlayer()
+        if (isVod && !vodStarted) promptResume() else play(index)
+        startVodProgressUpdates()
+        retryHandler.postDelayed(healthWatchdog, WATCHDOG_INTERVAL_MS)
+    }
+
+    private fun initializePlayer() {
+        player = PlayerFactory.create(
+            this, preferences, { currentDecoderOverride }, { currentAudioDecoderOverride },
+            preferPcmForDolby = isVod && !BuildConfig.IS_MOBILE && vodPreferPcm,
+        ).also {
             it.addAnalyticsListener(diagnostics)
             it.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
@@ -551,6 +747,22 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
                 override fun onPlayerError(error: PlaybackException) {
+                    val audioFormat = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType
+                    val dolbyWasSelected = VodAudioPolicy.isDolbyDigital(audioFormat) ||
+                        it.currentTracks.groups.any { group ->
+                            group.type == C.TRACK_TYPE_AUDIO && (0 until group.length).any { track ->
+                                group.isTrackSelected(track) &&
+                                    VodAudioPolicy.isDolbyDigital(group.getTrackFormat(track).sampleMimeType)
+                            }
+                        }
+                    if (player === it && isVod && !BuildConfig.IS_MOBILE && vodPreferPcm &&
+                        !vodAudioRecoveryAttempted && dolbyWasSelected &&
+                        (isAudioOutputFailure(error) || (VodAudioPolicy.isDolbyDigital(audioFormat) && isDecoderFailure(error)))
+                    ) {
+                        vodAudioRecoveryAttempted = true
+                        retryHandler.post { if (player === it) switchVodAudioOutput(false) }
+                        return
+                    }
                     if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                         scheduleRecovery("Volviendo al punto actual del directo…", immediate = retryAttempt == 0)
                         return
@@ -565,7 +777,7 @@ class PlayerActivity : ComponentActivity() {
                     }
                     if (isDecoderFailure(error)) {
                         val channel = channels.getOrNull(index) ?: return
-                        val isAudio = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType?.startsWith("audio/") == true
+                        val isAudio = audioFormat?.startsWith("audio/") == true
                         if (isAudio && currentAudioDecoderOverride != DecoderPreference.SOFTWARE) {
                             stabilityStore.recordAudioDecoderFailure(channel.id, error.errorCodeName)
                             currentAudioDecoderOverride = DecoderPreference.SOFTWARE
@@ -593,11 +805,22 @@ class PlayerActivity : ComponentActivity() {
                         captureVodPosition(it)
                         hasBeenReady = true
                         hint.text = when {
+                            isVod && !it.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO) ->
+                                "Sin pista de audio activa · abre Audio"
                             isVod -> "OK: controles de reproducción"
                             BuildConfig.IS_MOBILE -> "En directo"
                             else -> "OK: canales    →: controles    ↑↓: cambiar"
                         }
                         showBanner(autoHide = true)
+                        if (isVod && !BuildConfig.IS_MOBILE && !vodControlsIntroduced &&
+                            it.duration > 0 && canSeekVod(it)
+                        ) {
+                            vodControlsIntroduced = true
+                            if (touchControls?.visibility != View.VISIBLE) {
+                                showTvControls()
+                                retryHandler.postDelayed(dismissIntroControls, 5_000L)
+                            }
+                        }
                     } else if (playbackState == Player.STATE_BUFFERING) {
                         stableRunnable?.let(retryHandler::removeCallbacks)
                         stableRunnable = null
@@ -622,8 +845,34 @@ class PlayerActivity : ComponentActivity() {
             })
             playerView.player = it
         }
-        if (isVod && !vodStarted) promptResume() else play(index)
-        retryHandler.postDelayed(healthWatchdog, WATCHDOG_INTERVAL_MS)
+    }
+
+    private fun switchVodAudioOutput(preferPcm: Boolean) {
+        val previous = player ?: return
+        val item = previous.currentMediaItem ?: return
+        val position = previous.currentPosition.coerceAtLeast(0L)
+        val resume = previous.playWhenReady
+        val selection = previous.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
+        vodPreferPcm = preferPcm
+        cancelRecovery()
+        stableRunnable?.let(retryHandler::removeCallbacks)
+        stableRunnable = null
+        lastPlaybackPositionMs = C.TIME_UNSET
+        stagnantChecks = 0
+        bufferingSinceMs = 0L
+        playerView.player = null
+        player = null
+        previous.release()
+        initializePlayer()
+        player?.apply {
+            trackSelectionParameters = selection
+            setMediaItem(item, position)
+            playWhenReady = resume
+            prepare()
+        }
+        hint.text = if (preferPcm) "Probando salida PCM compatible…" else "Probando salida de audio automática…"
+        showBanner(autoHide = true)
     }
 
     private fun play(newIndex: Int) {
@@ -688,7 +937,16 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        retryHandler.removeCallbacks(dismissIntroControls)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (isVod && keyCode in setOf(KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)) {
+            if (event?.repeatCount == 0) skipVod(if (keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) -10_000L else 10_000L)
+            return true
+        }
         if (!BuildConfig.IS_MOBILE && guideOverlay.visibility != View.VISIBLE) {
             if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
                 if (event?.repeatCount == 0) togglePlayback()
@@ -696,7 +954,7 @@ class PlayerActivity : ComponentActivity() {
             }
             if (touchControls?.visibility == View.VISIBLE) return super.onKeyDown(keyCode, event)
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
-                (isVod && keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU))) {
+                (isVod && keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_DPAD_DOWN))) {
                 if (event?.repeatCount == 0) showTvControls()
                 return true
             }
@@ -721,6 +979,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        stopVodProgressUpdates()
         player?.let(::captureVodPosition)
         persistVodProgress()
         resumeDialog?.dismiss()
@@ -902,6 +1161,13 @@ class PlayerActivity : ComponentActivity() {
         )
     }
 
+    private fun isAudioOutputFailure(error: PlaybackException): Boolean = error.errorCode in setOf(
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED,
+    )
+
     private fun isDecoderFailure(error: PlaybackException): Boolean = error.errorCode in setOf(
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
         PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
@@ -979,6 +1245,9 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_VOD_SUBTITLE_ID = "vod_subtitle_id"
         private const val EXTRA_VOD_POSITION = "vod_position"
         private const val VOD_MAX_RETRIES = 3
+        private const val VOD_PROGRESS_REFRESH_MS = 250L
+        private const val VOD_PREFER_PCM = "vod_prefer_pcm"
+        private const val VOD_AUDIO_RECOVERED = "vod_audio_recovered"
         const val EXTRA_FALLBACK_CHANNEL_IDS = "fallback_channel_ids"
         private const val WATCHDOG_INTERVAL_MS = 5_000L
         private const val MAX_BUFFERING_MS = 40_000L

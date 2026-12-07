@@ -1,5 +1,27 @@
 # Historial de cambios
 
+## 0.17.5-fire-tv
+
+- Decodificación alternativa de E-AC-3 en PCM compatible en películas y series de Fire TV, incluso cuando el equipo no ofrece un decodificador adecuado. El vídeo, móvil y directo no usan esta extensión.
+- La edición de prueba se instala aparte como OpenStream Fire TV Audio.
+
+## 0.17.4-fire-tv
+
+- La barra aparece al empezar una película o episodio y se abre desde el mando con OK o ↓.
+- Modo PCM compatible con mezcla estéreo para audio multicanal 3–6, y diagnóstico de códec de pistas que el equipo no admite.
+- Icono PNG de lanzador y banner TV declarados de forma explícita.
+- Catálogo de actualizaciones propio para Fire TV Preview, con comprobación del paquete, firma y canal visible.
+
+## 0.17.3-fire-tv
+
+- Barra de reproducción para películas y series: posición y duración total, navegación con mando y arrastre en pantallas táctiles.
+- Conserva los saltos de diez segundos, la selección de audio y subtítulos, y la mejora de Dolby incluida en la versión anterior.
+
+## 0.17.2-fire-tv
+
+- Películas y series: prioriza la salida PCM para AC-3 y E-AC-3 cuando el dispositivo puede decodificar el formato. No cambia la reproducción en directo.
+- El menú Audio identifica el códec y permite cambiar la salida sin perder la posición.
+
 ## 0.16.0 — 2026-11-13
 
 - APK independiente para teléfonos y tablets Android, con catálogo adaptable, navegación táctil y controles de reproducción en pantalla.
