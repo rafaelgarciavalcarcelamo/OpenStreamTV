@@ -1,0 +1,87 @@
+name: Publish Fire TV preview 0.17.4
+on:
+  push:
+    branches: ['publish/fire-tv-preview-0.17.4']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '1f1056c41629a0441394cdecdf548b55d2790263'
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-36" "build-tools;36.1.0"
+      - name: Test and assemble the Fire TV preview
+        run: ./gradlew -PfireTvPlaybackPreview=true testTvDebugUnitTest testMobileDebugUnitTest assembleTvDebug --no-daemon
+      - name: Verify the binary, launcher and update manifest
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/36.1.0"
+          apk=app/build/outputs/apk/tv/debug/app-tv-debug.apk
+          "$sdk/aapt" dump badging "$apk" > badging.txt
+          grep -F "package: name='dev.openstream.tv.firetvpreview' versionCode='28'" badging.txt
+          grep -E "application-icon-[0-9]+:'.*fire_tv_icon.*png" badging.txt || {
+            unzip -Z1 "$apk" > assets.txt
+            grep -E "fire_tv_icon.*png" assets.txt
+          }
+          mkdir payload
+          name=OpenStreamTV-0.17.4-fire-tv-preview.apk
+          cp "$apk" "payload/$name"
+          "$sdk/apksigner" verify --verbose --print-certs "$apk" > cert.txt
+          signer=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' cert.txt)
+          grep -Eq '^[0-9a-f]{64}$' <<< "$signer"
+          cd payload
+          sha256sum "$name" > SHA256SUMS.txt
+          hash=$(awk '{print $1}' SHA256SUMS.txt)
+          url="https://github.com/${{ github.repository }}/releases/download/v0.17.4-fire-tv-preview/$name"
+          jq -n --arg url "$url" --arg digest "$hash" --arg signer "$signer" \
+            '{versionCode:28,versionName:"0.17.4-fire-tv",apkUrl:$url,sha256:$digest,packageName:"dev.openstream.tv.firetvpreview",signerSha256:$signer,notes:"Barra de reproducción, PCM compatible, icono Fire TV y comprobación de canal."}' > update.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fire-TV-preview
+          path: payload/
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '1f1056c41629a0441394cdecdf548b55d2790263'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Fire-TV-preview
+          path: ${{ runner.temp }}/fire-tv-assets
+      - name: Publish the verified APK and its separate update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          feed=fire-tv-preview-feed
+          if git ls-remote --exit-code --heads origin "refs/heads/$feed" >/dev/null; then
+            echo "Preview feed exists; compare signing keys before publishing another APK" >&2
+            exit 1
+          fi
+          (
+            cd "$RUNNER_TEMP/fire-tv-assets"
+            sha256sum --check SHA256SUMS.txt
+            gh release create v0.17.4-fire-tv-preview OpenStreamTV-0.17.4-fire-tv-preview.apk SHA256SUMS.txt update.json \
+              --target '1f1056c41629a0441394cdecdf548b55d2790263' --prerelease --latest=false \
+              --title 'OpenStream TV 0.17.4 · Fire TV Preview' \
+              --notes 'Incluye barra visible con OK o ↓, PCM compatible, icono y banner y un canal de actualizaciones propio. Se instala al lado de 0.17.1: no la reemplaza ni comparte sus listas. Firma de pruebas. Pendiente de validar con hardware Fire TV y el episodio afectado.'
+          )
+          git switch --orphan "$feed"
+          cp "$RUNNER_TEMP/fire-tv-assets/update.json" update.json
+          git add update.json
+          git -c user.name='OpenStream release' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Announce verified Fire TV preview 0.17.4'
+          git push origin "HEAD:refs/heads/$feed"
