@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -27,10 +30,10 @@ android {
     productFlavors {
         create("tv") {
             dimension = "device"
-            versionCode = 28
-            versionName = "0.17.4-fire-tv"
-            manifestPlaceholders["openStreamTvLabel"] = if (fireTvPlaybackPreview) "OpenStream Fire TV Preview" else "OpenStream TV"
-            if (fireTvPlaybackPreview) applicationIdSuffix = ".firetvpreview"
+            versionCode = 29
+            versionName = "0.17.5-fire-tv"
+            manifestPlaceholders["openStreamTvLabel"] = if (fireTvPlaybackPreview) "OpenStream Fire TV Audio" else "OpenStream TV"
+            if (fireTvPlaybackPreview) applicationIdSuffix = ".firetvaudiopreview"
             val channel = when {
                 fireTvPlaybackPreview -> "fire-tv-preview"
                 fireTvLegacyUpgrade -> "fire-tv-legacy"
@@ -86,7 +89,37 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
+// Media3 does not ship its FFmpeg decoder in Google's Maven repository.
+// This build pins the compatible LGPL audio-only AAR and checks every input before use.
+val ffmpegAudioAar = layout.buildDirectory.file("verified-dependencies/media3-decoder-ffmpeg-1.10.1.aar")
+val prepareTvFfmpegAudio by tasks.registering {
+    val upstream = "https://raw.githubusercontent.com/Prairie-Server/prairie-android/4572bb24b8acd504ca57df4375c5c679667163ee/android-shared/libs/media3-decoder-ffmpeg-1.10.1.aar"
+    val expectedSha256 = "8b07dee59e97ec821a11fb2cf30de5aa345ee4815869794e226067ae6412491d"
+    inputs.property("upstream", upstream)
+    inputs.property("expectedSha256", expectedSha256)
+    outputs.file(ffmpegAudioAar)
+    doLast {
+        val target = ffmpegAudioAar.get().asFile
+        target.parentFile.mkdirs()
+        val tmp = target.resolveSibling("${target.name}.part")
+        try {
+            val connection = URI(upstream).toURL().openConnection().apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+            }
+            connection.getInputStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            val digest = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes())
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            check(digest == expectedSha256) { "Unexpected SHA-256 for the TV FFmpeg decoder" }
+            tmp.copyTo(target, overwrite = true)
+        } finally {
+            tmp.delete()
+        }
+    }
+}
+
 dependencies {
+    "tvImplementation"(files(prepareTvFfmpegAudio))
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation("androidx.media3:media3-exoplayer:1.10.1")

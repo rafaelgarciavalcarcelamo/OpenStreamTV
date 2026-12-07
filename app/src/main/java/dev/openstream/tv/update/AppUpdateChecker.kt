@@ -177,7 +177,7 @@ class AppUpdateChecker(
         private const val MANIFEST_URL =
             "https://raw.githubusercontent.com/rafaelgarciavalcarcelamo/OpenStreamTV/main/update.json"
         private const val FIRE_TV_MANIFEST_URL =
-            "https://raw.githubusercontent.com/rafaelgarciavalcarcelamo/OpenStreamTV/fire-tv-preview-feed/update.json"
+            "https://raw.githubusercontent.com/rafaelgarciavalcarcelamo/OpenStreamTV/fire-tv-audio-preview-feed/update.json"
         private const val FIRE_TV_LEGACY_MANIFEST_URL =
             "https://raw.githubusercontent.com/rafaelgarciavalcarcelamo/OpenStreamTV/fire-tv-legacy-feed/update.json"
         private const val CHECK_INTERVAL_MS = 24L * 60L * 60L * 1_000L

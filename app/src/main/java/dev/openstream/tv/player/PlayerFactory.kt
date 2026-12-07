@@ -3,6 +3,7 @@ package dev.openstream.tv.player
 import android.content.Context
 import android.os.Build
 import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
@@ -32,6 +33,18 @@ object PlayerFactory {
     fun liveOffsetMs(preferences: Preferences): Long =
         if (BuildConfig.IS_MOBILE) preferences.liveOffsetMs.toLong().coerceAtLeast(3_000L)
         else preferences.liveOffsetMs.toLong().coerceIn(3_000L, 8_000L)
+
+    private val ffmpegSupportMethod by lazy {
+        runCatching {
+            val library = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
+            if (library.getMethod("isAvailable").invoke(null) == true) {
+                library.getMethod("supportsFormat", String::class.java)
+            } else null
+        }.getOrNull()
+    }
+
+    private fun hasSoftwareAudioDecoder(mime: String?): Boolean = mime != null &&
+        runCatching { ffmpegSupportMethod?.invoke(null, mime) == true }.getOrDefault(false)
 
     fun create(
         context: Context,
@@ -70,6 +83,8 @@ object PlayerFactory {
                 DecoderPreference.SOFTWARE -> available.sortedByDescending { it.softwareOnly }
             }
         }
+        val useSoftwareAudio = preferPcmForDolby && !BuildConfig.IS_MOBILE &&
+            hasSoftwareAudioDecoder(MimeTypes.AUDIO_E_AC3)
         val renderers = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
                 context: Context,
@@ -86,7 +101,8 @@ object PlayerFactory {
                         if (!config.enableTunneling && VodAudioPolicy.shouldPreferPcm(
                                 format.sampleMimeType, format.drmInitData != null,
                             ) {
-                                try {
+                                if (useSoftwareAudio && hasSoftwareAudioDecoder(format.sampleMimeType)) true
+                                else try {
                                     MediaCodecUtil.getDecoderInfosSoftMatch(codecSelector, format, false, false)
                                         .any { it.isFormatSupported(context, format) }
                                 } catch (_: MediaCodecUtil.DecoderQueryException) {
@@ -118,7 +134,10 @@ object PlayerFactory {
                     .setAudioOutputProvider(pcmPreferredOutput)
                     .build()
             }
-        }.setMediaCodecSelector(codecSelector)
+        }.setExtensionRendererMode(
+            if (useSoftwareAudio) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+        ).setMediaCodecSelector(codecSelector)
             .setEnableDecoderFallback(preferences.decoderFallback)
             .also {
                 if (preferences.asynchronousCodecQueueing && Build.VERSION.SDK_INT in 23..30) {

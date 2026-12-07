@@ -1,0 +1,18 @@
+OpenStream TV includes the AndroidX Media3 FFmpeg audio extension (Apache-2.0)
+and FFmpeg (LGPL-2.1-or-later). This does not change the license of OpenStream TV.
+
+Exact AAR and corresponding build instructions:
+https://github.com/Prairie-Server/prairie-android/tree/4572bb24b8acd504ca57df4375c5c679667163ee/scripts
+https://github.com/Prairie-Server/prairie-android/blob/4572bb24b8acd504ca57df4375c5c679667163ee/android-shared/libs/media3-decoder-ffmpeg-1.10.1.aar
+AAR SHA-256: 8b07dee59e97ec821a11fb2cf30de5aa345ee4815869794e226067ae6412491d
+
+Media3 source and license:
+https://github.com/androidx/media/tree/1.10.1/libraries/decoder_ffmpeg
+https://github.com/androidx/media/blob/1.10.1/LICENSE
+FFmpeg source and license:
+https://github.com/FFmpeg/FFmpeg/tree/n6.0
+https://github.com/FFmpeg/FFmpeg/blob/n6.0/COPYING.LGPLv2.1
+
+The audio extension is distributed as a separate replaceable shared library
+(libffmpegJNI.so in the APK). The cited sources and build scripts allow
+rebuilding it. The user may modify and debug the library and their own build.

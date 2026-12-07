@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 0.17.5-fire-tv
+
+- Decodificación alternativa de E-AC-3 en PCM compatible en películas y series de Fire TV, incluso cuando el equipo no ofrece un decodificador adecuado. El vídeo, móvil y directo no usan esta extensión.
+- La edición de prueba se instala aparte como OpenStream Fire TV Audio.
+
 ## 0.17.4-fire-tv
 
 - La barra aparece al empezar una película o episodio y se abre desde el mando con OK o ↓.
