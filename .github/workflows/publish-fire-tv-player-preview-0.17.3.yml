@@ -1,0 +1,58 @@
+name: Publish Fire TV player preview 0.17.3
+on:
+  push:
+    branches: ['publish/fire-tv-player-preview-0.17.3']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '2baa8585b63570e9f78f76c5e0a4e5809ab41a37'
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-36" "build-tools;36.1.0"
+      - name: Test and assemble separate Fire TV preview
+        run: ./gradlew -PfireTvPlaybackPreview=true testTvDebugUnitTest testMobileDebugUnitTest assembleTvDebug --no-daemon
+      - name: Verify the preview package and signature
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/36.1.0"
+          apk=app/build/outputs/apk/tv/debug/app-tv-debug.apk
+          "$sdk/aapt" dump badging "$apk" | grep -F "package: name='dev.openstream.tv.playerpreview' versionCode='27'"
+          "$sdk/apksigner" verify --verbose "$apk"
+          mkdir publish
+          cp "$apk" publish/OpenStreamTV-0.17.3-fire-tv-player-preview.apk
+          cd publish
+          sha256sum *.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenStreamTV-Fire-TV-audio-preview
+          path: publish/
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenStreamTV-Fire-TV-audio-preview
+      - name: Publish preview without replacing the stable version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          gh release create v0.17.3-fire-tv-player-preview OpenStreamTV-0.17.3-fire-tv-player-preview.apk SHA256SUMS.txt \
+            --target '2baa8585b63570e9f78f76c5e0a4e5809ab41a37' --prerelease --latest=false \
+            --title 'OpenStream TV 0.17.3 · Fire TV Player Preview' \
+            --notes 'Barra de progreso para películas y series, con tiempo transcurrido, duración y navegación con mando. Pulsa OK para mostrar los controles y usa las flechas o arrastra en pantalla táctil. Incluye la mejora Dolby de 0.17.2. Se instala como OpenStream TV Player Preview, al lado de la app habitual, sin tocar sus listas. Pendiente de validación física en Fire TV; no modifica la versión estable.'
