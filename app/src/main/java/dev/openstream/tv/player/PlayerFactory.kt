@@ -113,7 +113,7 @@ object PlayerFactory {
                 }
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
-                    .setAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                    .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
                     .setAudioProcessors(arrayOf(stereoMix))
                     .setAudioOutputProvider(pcmPreferredOutput)
                     .build()
