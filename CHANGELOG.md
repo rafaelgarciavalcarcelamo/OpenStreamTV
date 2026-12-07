@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 0.17.3-fire-tv
+
+- Barra de reproducción para películas y series: posición y duración total, navegación con mando y arrastre en pantallas táctiles.
+- Conserva los saltos de diez segundos, la selección de audio y subtítulos, y la mejora de Dolby incluida en la versión anterior.
+
 ## 0.17.2-fire-tv
 
 - Películas y series: prioriza la salida PCM para AC-3 y E-AC-3 cuando el dispositivo puede decodificar el formato. No cambia la reproducción en directo.

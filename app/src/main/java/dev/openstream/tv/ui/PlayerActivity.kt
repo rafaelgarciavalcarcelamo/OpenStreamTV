@@ -38,6 +38,8 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.DefaultTimeBar
+import androidx.media3.ui.TimeBar
 import androidx.media3.ui.AspectRatioFrameLayout
 import dev.openstream.tv.R
 import dev.openstream.tv.BuildConfig
@@ -54,6 +56,7 @@ import dev.openstream.tv.player.PlaybackDiagnostics
 import dev.openstream.tv.player.PlayerFactory
 import dev.openstream.tv.player.RecoveryDelayPolicy
 import dev.openstream.tv.player.VodAudioPolicy
+import dev.openstream.tv.player.VodSeekPosition
 import java.util.Locale
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
@@ -74,6 +77,11 @@ class PlayerActivity : ComponentActivity() {
     private var playbackSourceId: String? = null
     private var touchControls: LinearLayout? = null
     private var playPause: Button? = null
+    private var vodTimeBar: DefaultTimeBar? = null
+    private var vodElapsed: TextView? = null
+    private var vodTotal: TextView? = null
+    private var vodSeekHint: TextView? = null
+    private var vodScrubPlayer: Player? = null
     private val vodHistory by lazy { VodHistory(this) }
     private var vodPositionMs = 0L
     private var vodLastSavedMs = 0L
@@ -112,6 +120,14 @@ class PlayerActivity : ComponentActivity() {
     private var numberCommitRunnable: Runnable? = null
     private var numberBuffer = ""
     private val fallbackChannelIds = ArrayDeque<String>()
+
+    private val vodProgressTick = object : Runnable {
+        override fun run() {
+            if (player == null || touchControls?.visibility != View.VISIBLE) return
+            refreshVodTimeBar()
+            retryHandler.postDelayed(this, VOD_PROGRESS_REFRESH_MS)
+        }
+    }
 
     private val playlistReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -337,13 +353,23 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun addPlaybackControls(root: FrameLayout) {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(6))
+            setBackgroundColor(0xF0171717.toInt())
+            isClickable = true
+            isFocusable = false
+        }
+        if (isVod) addVodTimeBar(panel)
         val controls = LinearLayout(this).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            setBackgroundColor(0xE6171717.toInt())
+            orientation = LinearLayout.HORIZONTAL
         }
+        panel.addView(controls, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         fun control(text: String, description: String, weight: Float = 1f, click: () -> Unit): Button =
             action(text).apply {
+                id = View.generateViewId()
+                vodTimeBar?.let { nextFocusUpId = it.id }
                 contentDescription = description
                 setPadding(0, 0, 0, 0)
                 setOnClickListener { click() }
@@ -351,14 +377,14 @@ class PlayerActivity : ComponentActivity() {
             }
         control("‹", "Volver") { finish() }
         if (isVod) control("−10 s", "Retroceder 10 segundos") {
-            player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) }
+            skipVod(-10_000L)
         }
         else control("−", "Canal anterior") { play(index - 1) }
         playPause = control("▶", "Reproducir") {
             togglePlayback()
         }
         if (isVod) control("+10 s", "Avanzar 10 segundos") {
-            player?.let { it.seekTo(it.currentPosition + 10_000) }
+            skipVod(10_000L)
         }
         else {
             control("+", "Canal siguiente") { play(index + 1) }
@@ -373,14 +399,140 @@ class PlayerActivity : ComponentActivity() {
             control("Ajustes", "Ajustes del reproductor", 1.4f) {
                 startActivity(Intent(this, SettingsActivity::class.java))
             }
-            controls.visibility = View.GONE
+            panel.visibility = View.GONE
         }
-        touchControls = controls
-        root.addView(controls, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        playPause?.let { vodTimeBar?.nextFocusDownId = it.id }
+        touchControls = panel
+        root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         if (BuildConfig.IS_MOBILE) playerView.setOnClickListener {
-            controls.visibility = if (controls.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            if (controls.visibility == View.VISIBLE) showBanner(autoHide = true)
+            val show = panel.visibility != View.VISIBLE
+            if (!show) stopVodProgressUpdates()
+            panel.visibility = if (show) View.VISIBLE else View.GONE
+            if (show) {
+                startVodProgressUpdates()
+                showBanner(autoHide = true)
+            }
         }
+    }
+
+    private fun addVodTimeBar(panel: LinearLayout) {
+        val times = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), 0)
+        }
+        vodElapsed = label("0:00", 14f).also {
+            times.addView(it, LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        vodSeekHint = label(
+            if (BuildConfig.IS_MOBILE) "Arrastra para ir a otro punto" else "← / →  Mover    OK  Ir al punto",
+            13f,
+            secondary = true,
+        ).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+        }.also { times.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
+        vodTotal = label("–:––", 14f).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }.also { times.addView(it, LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT)) }
+        panel.addView(times, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        vodTimeBar = DefaultTimeBar(this).apply {
+            id = View.generateViewId()
+            contentDescription = "Posición de reproducción"
+            isEnabled = false
+            isFocusable = false
+            setKeyTimeIncrement(10_000L)
+            setPlayedColor(0xFF52CAFF.toInt())
+            setScrubberColor(0xFFF0FAFF.toInt())
+            setBufferedColor(0xFF567387.toInt())
+            setUnplayedColor(0xFF394550.toInt())
+            setOnFocusChangeListener { _, focused ->
+                setBackgroundColor(if (focused) 0xFF204358.toInt() else android.graphics.Color.TRANSPARENT)
+            }
+            addListener(object : TimeBar.OnScrubListener {
+                override fun onScrubStart(timeBar: TimeBar, position: Long) {
+                    vodScrubPlayer = player
+                    vodElapsed.showTimeBarText(vodTime(position))
+                }
+
+                override fun onScrubMove(timeBar: TimeBar, position: Long) {
+                    vodElapsed.showTimeBarText(vodTime(position))
+                }
+
+                override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
+                    val current = vodScrubPlayer
+                    vodScrubPlayer = null
+                    if (!canceled && current != null && current === player) {
+                        seekVodTo(current, position)
+                    }
+                }
+            })
+        }.also {
+            panel.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)))
+        }
+    }
+
+    private fun refreshVodTimeBar() {
+        val bar = vodTimeBar ?: return
+        val current = player
+        val duration = current?.duration?.takeIf { it > 0L }
+        val seekable = current != null && duration != null && canSeekVod(current)
+        bar.setDuration(duration ?: C.TIME_UNSET)
+        if (!seekable) {
+            bar.isEnabled = false
+            bar.isFocusable = false
+        } else {
+            bar.isFocusable = true
+            bar.isEnabled = true
+        }
+        vodSeekHint.showTimeBarText(when {
+            duration == null -> "Duración no disponible"
+            !seekable -> "Esta fuente no permite avanzar ni retroceder"
+            BuildConfig.IS_MOBILE -> "Arrastra para ir a otro punto"
+            else -> "← / →  Mover    OK  Ir al punto"
+        })
+        vodTotal.showTimeBarText(duration?.let(::vodTime) ?: "–:––")
+        val position = current?.currentPosition?.coerceIn(0L, duration ?: Long.MAX_VALUE) ?: 0L
+        if (vodScrubPlayer == null) {
+            bar.setPosition(position)
+            vodElapsed.showTimeBarText(vodTime(position))
+        }
+        bar.setBufferedPosition(current?.bufferedPosition?.coerceIn(0L, duration ?: Long.MAX_VALUE) ?: 0L)
+    }
+
+    private fun TextView?.showTimeBarText(value: String) {
+        if (this != null && !android.text.TextUtils.equals(text, value)) text = value
+    }
+
+    private fun startVodProgressUpdates() {
+        if (vodTimeBar == null || player == null || touchControls?.visibility != View.VISIBLE) return
+        retryHandler.removeCallbacks(vodProgressTick)
+        vodProgressTick.run()
+    }
+
+    private fun stopVodProgressUpdates() {
+        retryHandler.removeCallbacks(vodProgressTick)
+        vodScrubPlayer = null
+        vodTimeBar?.isEnabled = false
+    }
+
+    private fun canSeekVod(current: Player): Boolean =
+        isVod && current.isCurrentMediaItemSeekable &&
+            current.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+
+    private fun skipVod(deltaMs: Long) {
+        val current = player ?: return
+        seekVodTo(current, current.currentPosition + deltaMs)
+        if (touchControls?.visibility == View.VISIBLE) refreshVodTimeBar()
+    }
+
+    private fun seekVodTo(current: Player, positionMs: Long) {
+        val target = VodSeekPosition.clamp(positionMs, current.duration, canSeekVod(current)) ?: return
+        if (vodCompleted && target < current.duration) {
+            vodCompleted = false
+            vodLastSavedMs = 0L
+        }
+        vodPositionMs = target
+        current.seekTo(target)
     }
 
     private fun showTracks(type: Int) {
@@ -458,10 +610,13 @@ class PlayerActivity : ComponentActivity() {
     private fun showTvControls() {
         touchControls?.visibility = View.VISIBLE
         playerView.isFocusable = false
-        playPause?.requestFocus()
+        startVodProgressUpdates()
+        val bar = vodTimeBar
+        if (bar == null || !bar.isEnabled || !bar.requestFocus()) playPause?.requestFocus()
     }
 
     private fun hideTvControls() {
+        stopVodProgressUpdates()
         touchControls?.visibility = View.GONE
         playerView.isFocusable = true
         playerView.requestFocus()
@@ -562,6 +717,7 @@ class PlayerActivity : ComponentActivity() {
         registerNetworkMonitor()
         initializePlayer()
         if (isVod && !vodStarted) promptResume() else play(index)
+        startVodProgressUpdates()
         retryHandler.postDelayed(healthWatchdog, WATCHDOG_INTERVAL_MS)
     }
 
@@ -765,6 +921,10 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (isVod && keyCode in setOf(KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)) {
+            if (event?.repeatCount == 0) skipVod(if (keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) -10_000L else 10_000L)
+            return true
+        }
         if (!BuildConfig.IS_MOBILE && guideOverlay.visibility != View.VISIBLE) {
             if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
                 if (event?.repeatCount == 0) togglePlayback()
@@ -797,6 +957,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        stopVodProgressUpdates()
         player?.let(::captureVodPosition)
         persistVodProgress()
         resumeDialog?.dismiss()
@@ -1062,6 +1223,7 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_VOD_SUBTITLE_ID = "vod_subtitle_id"
         private const val EXTRA_VOD_POSITION = "vod_position"
         private const val VOD_MAX_RETRIES = 3
+        private const val VOD_PROGRESS_REFRESH_MS = 250L
         private const val VOD_PREFER_PCM = "vod_prefer_pcm"
         private const val VOD_AUDIO_RECOVERED = "vod_audio_recovered"
         const val EXTRA_FALLBACK_CHANNEL_IDS = "fallback_channel_ids"
