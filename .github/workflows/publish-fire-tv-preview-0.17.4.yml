@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: '1f1056c41629a0441394cdecdf548b55d2790263'
+          ref: 'c0b8f102fe534a00f0fc992a52e521c3fb77c8c0'
           persist-credentials: false
       - uses: actions/setup-java@v6
         with:
@@ -64,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: '1f1056c41629a0441394cdecdf548b55d2790263'
+          ref: 'c0b8f102fe534a00f0fc992a52e521c3fb77c8c0'
       - uses: actions/download-artifact@v4
         with:
           name: Fire-TV-preview
@@ -84,7 +84,7 @@ jobs:
             cd "$RUNNER_TEMP/fire-tv-assets"
             sha256sum --check SHA256SUMS.txt
             gh release create v0.17.4-fire-tv-preview OpenStreamTV-0.17.4-fire-tv-preview.apk SHA256SUMS.txt update.json \
-              --target '1f1056c41629a0441394cdecdf548b55d2790263' --prerelease --latest=false \
+              --target 'c0b8f102fe534a00f0fc992a52e521c3fb77c8c0' --prerelease --latest=false \
               --title 'OpenStream TV 0.17.4 · Fire TV Preview' \
               --notes 'Incluye barra visible con OK o ↓, PCM compatible, icono y banner y un canal de actualizaciones propio. Se instala al lado de 0.17.1: no la reemplaza ni comparte sus listas. Firma de pruebas. Pendiente de validar con hardware Fire TV y el episodio afectado.'
           )
