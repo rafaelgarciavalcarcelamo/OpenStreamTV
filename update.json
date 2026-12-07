@@ -1,0 +1,9 @@
+{
+  "versionCode": 28,
+  "versionName": "0.17.4-fire-tv",
+  "apkUrl": "https://github.com/rafaelgarciavalcarcelamo/OpenStreamTV/releases/download/v0.17.4-fire-tv-preview/OpenStreamTV-0.17.4-fire-tv-preview.apk",
+  "sha256": "646f6aa9a104beed5fcf995134427e37b8ad9c9cf9d5d02246828919bdbd1336",
+  "packageName": "dev.openstream.tv.firetvpreview",
+  "signerSha256": "5b7423fc9d2265de23c759858d3122ed205bc63496e42320aa89f35306cfc8e0",
+  "notes": "Barra de reproducción, PCM compatible, icono Fire TV y comprobación de canal."
+}
