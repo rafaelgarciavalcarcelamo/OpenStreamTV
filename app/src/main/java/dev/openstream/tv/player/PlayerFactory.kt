@@ -10,6 +10,12 @@ import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioOutputProvider
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.openstream.tv.data.BufferPreset
@@ -30,6 +36,7 @@ object PlayerFactory {
         preferences: Preferences,
         videoDecoderOverride: () -> DecoderPreference? = { null },
         audioDecoderOverride: () -> DecoderPreference? = { null },
+        preferPcmForDolby: Boolean = false,
     ): ExoPlayer {
         val preset = preferences.bufferPreset
         val minMs = if (preset == BufferPreset.PERSONALIZADO) preferences.customMinMs else preset.minMs
@@ -61,8 +68,43 @@ object PlayerFactory {
                 DecoderPreference.SOFTWARE -> available.sortedByDescending { it.softwareOnly }
             }
         }
-        val renderers = DefaultRenderersFactory(context)
-            .setMediaCodecSelector(codecSelector)
+        val renderers = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean,
+            ): AudioSink? {
+                if (!preferPcmForDolby) {
+                    return super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
+                }
+                val output = AudioTrackAudioOutputProvider.Builder(context).build()
+                val pcmPreferredOutput = object : ForwardingAudioOutputProvider(output) {
+                    override fun getFormatSupport(config: AudioOutputProvider.FormatConfig): AudioOutputProvider.FormatSupport {
+                        val format = config.format
+                        if (!config.enableTunneling && VodAudioPolicy.shouldPreferPcm(
+                                format.sampleMimeType, format.drmInitData != null,
+                            ) {
+                                try {
+                                    MediaCodecUtil.getDecoderInfosSoftMatch(codecSelector, format, false, false)
+                                        .any { it.isFormatSupported(context, format) }
+                                } catch (_: MediaCodecUtil.DecoderQueryException) {
+                                    false
+                                }
+                            }
+                        ) {
+                            // ExoPlayer will decode to PCM instead of sending Dolby over HDMI.
+                            return AudioOutputProvider.FormatSupport.Builder().build()
+                        }
+                        return super.getFormatSupport(config)
+                    }
+                }
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                    .setAudioOutputProvider(pcmPreferredOutput)
+                    .build()
+            }
+        }.setMediaCodecSelector(codecSelector)
             .setEnableDecoderFallback(preferences.decoderFallback)
             .also {
                 if (preferences.asynchronousCodecQueueing && Build.VERSION.SDK_INT in 23..30) {

@@ -3,7 +3,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <application android:banner="@drawable/tv_banner" android:label="OpenStream TV">
+    <application android:banner="@drawable/tv_banner" android:label="${openStreamTvLabel}">
         <receiver android:name=".ui.BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

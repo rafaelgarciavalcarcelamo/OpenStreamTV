@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 0.17.2-fire-tv
+
+- Películas y series: prioriza la salida PCM para AC-3 y E-AC-3 cuando el dispositivo puede decodificar el formato. No cambia la reproducción en directo.
+- El menú Audio identifica el códec y permite cambiar la salida sin perder la posición.
+
 ## 0.16.0 — 2026-11-13
 
 - APK independiente para teléfonos y tablets Android, con catálogo adaptable, navegación táctil y controles de reproducción en pantalla.

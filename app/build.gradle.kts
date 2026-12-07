@@ -17,13 +17,17 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val fireTvAudioPreview = providers.gradleProperty("fireTvAudioPreview").orNull == "true"
+
     buildFeatures { buildConfig = true }
     flavorDimensions += "device"
     productFlavors {
         create("tv") {
             dimension = "device"
-            versionCode = 25
-            versionName = "0.17.1-fire-tv"
+            versionCode = 26
+            versionName = "0.17.2-fire-tv"
+            manifestPlaceholders["openStreamTvLabel"] = if (fireTvAudioPreview) "OpenStream TV Audio Preview" else "OpenStream TV"
+            if (fireTvAudioPreview) applicationIdSuffix = ".audiopreview"
             buildConfigField("boolean", "IS_MOBILE", "false")
         }
         create("mobile") {

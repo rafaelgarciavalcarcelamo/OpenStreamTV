@@ -53,6 +53,7 @@ import dev.openstream.tv.local.LocalControlServer
 import dev.openstream.tv.player.PlaybackDiagnostics
 import dev.openstream.tv.player.PlayerFactory
 import dev.openstream.tv.player.RecoveryDelayPolicy
+import dev.openstream.tv.player.VodAudioPolicy
 import java.util.Locale
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
@@ -81,6 +82,8 @@ class PlayerActivity : ComponentActivity() {
     private var vodCompleted = false
     private var resumeDialog: AlertDialog? = null
     private var vodErrorDialog: AlertDialog? = null
+    private var vodPreferPcm = !BuildConfig.IS_MOBILE
+    private var vodAudioRecoveryAttempted = false
     private val subtitleId get() = intent.getStringExtra(EXTRA_VOD_SUBTITLE_ID) ?: channels.getOrNull(index)?.id
     private var playlistReceiverRegistered = false
     private var player: ExoPlayer? = null
@@ -193,6 +196,8 @@ class PlayerActivity : ComponentActivity() {
         val savedSource = repository.activePlaylistSource()
         playbackSourceId = intent.getStringExtra(EXTRA_SOURCE_ID) ?: savedSource?.id
         vodPositionMs = savedInstanceState?.getLong(EXTRA_VOD_POSITION) ?: 0L
+        vodPreferPcm = savedInstanceState?.getBoolean(VOD_PREFER_PCM, !BuildConfig.IS_MOBILE) ?: !BuildConfig.IS_MOBILE
+        vodAudioRecoveryAttempted = savedInstanceState?.getBoolean(VOD_AUDIO_RECOVERED) ?: false
         vodStarted = savedInstanceState?.getBoolean("vod_started") ?: false
         val vodUrl = intent.getStringExtra(EXTRA_VOD_URL)
         val channelId = savedInstanceState?.getString(EXTRA_CHANNEL_ID) ?: intent.getStringExtra(EXTRA_CHANNEL_ID)
@@ -239,6 +244,8 @@ class PlayerActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         player?.let(::captureVodPosition)
         outState.putLong(EXTRA_VOD_POSITION, vodPositionMs)
+        outState.putBoolean(VOD_PREFER_PCM, vodPreferPcm)
+        outState.putBoolean(VOD_AUDIO_RECOVERED, vodAudioRecoveryAttempted)
         outState.putBoolean("vod_started", vodStarted)
         outState.putString(EXTRA_CHANNEL_ID, channels.getOrNull(index)?.id)
         super.onSaveInstanceState(outState)
@@ -379,15 +386,29 @@ class PlayerActivity : ComponentActivity() {
     private fun showTracks(type: Int) {
         val current = player ?: return
         val subtitles = type == C.TRACK_TYPE_TEXT
-        val tracks = current.currentTracks.groups
-            .filter { it.type == type }
+        val trackGroups = current.currentTracks.groups.filter { it.type == type }
+        val tracks = trackGroups
             .flatMap { group ->
                 (0 until group.length).filter(group::isTrackSupported).map { group to it }
             }
         val dialog = AlertDialog.Builder(this).setTitle(if (subtitles) "Subtítulos" else "Idioma de audio")
             .setNegativeButton("Cerrar", null)
+        if (!subtitles && isVod && !BuildConfig.IS_MOBILE) {
+            dialog.setNeutralButton(if (vodPreferPcm) "Salida automática" else "Compatibilidad Dolby") { _, _ ->
+                if (player === current) {
+                    vodAudioRecoveryAttempted = true
+                    switchVodAudioOutput(!vodPreferPcm)
+                }
+            }
+        }
         if (tracks.isEmpty()) {
-            dialog.setMessage(if (subtitles) "No hay pistas de subtítulos disponibles." else "Las pistas de audio aún no están disponibles.").show()
+            val message = when {
+                subtitles -> "No hay pistas de subtítulos disponibles."
+                current.playbackState != Player.STATE_READY -> "Esperando a que carguen las pistas de audio."
+                trackGroups.isEmpty() -> "La fuente no ha proporcionado pistas de audio."
+                else -> "Este dispositivo no puede reproducir las pistas de audio disponibles."
+            }
+            dialog.setMessage(message).show()
             return
         }
         val locale = Locale.forLanguageTag("es")
@@ -396,8 +417,10 @@ class PlayerActivity : ComponentActivity() {
             val language = format.language?.takeUnless { it.isBlank() || it.equals("und", true) }
                 ?.let { Locale.forLanguageTag(it.replace('_', '-')).getDisplayLanguage(locale) }
                 ?.takeIf(String::isNotBlank)
-            listOfNotNull(language, format.label?.takeIf { it.isNotBlank() && !it.equals(language, true) })
+            val label = listOfNotNull(language, format.label?.takeIf { it.isNotBlank() && !it.equals(language, true) })
                 .joinToString(" · ").ifBlank { "Idioma sin identificar" }
+            val codec = if (subtitles) null else format.sampleMimeType?.substringAfter('/')
+            listOfNotNull(label, codec).joinToString(" · ")
         }
         val counts = labels.groupingBy { it }.eachCount()
         val defaults = if (subtitles) listOf("Automático · preferencia de la app", "Desactivados") else listOf("Automático · preferencia de la app")
@@ -537,7 +560,16 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         registerNetworkMonitor()
-        player = PlayerFactory.create(this, preferences, { currentDecoderOverride }, { currentAudioDecoderOverride }).also {
+        initializePlayer()
+        if (isVod && !vodStarted) promptResume() else play(index)
+        retryHandler.postDelayed(healthWatchdog, WATCHDOG_INTERVAL_MS)
+    }
+
+    private fun initializePlayer() {
+        player = PlayerFactory.create(
+            this, preferences, { currentDecoderOverride }, { currentAudioDecoderOverride },
+            preferPcmForDolby = isVod && !BuildConfig.IS_MOBILE && vodPreferPcm,
+        ).also {
             it.addAnalyticsListener(diagnostics)
             it.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
@@ -551,6 +583,22 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
                 override fun onPlayerError(error: PlaybackException) {
+                    val audioFormat = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType
+                    val dolbyWasSelected = VodAudioPolicy.isDolbyDigital(audioFormat) ||
+                        it.currentTracks.groups.any { group ->
+                            group.type == C.TRACK_TYPE_AUDIO && (0 until group.length).any { track ->
+                                group.isTrackSelected(track) &&
+                                    VodAudioPolicy.isDolbyDigital(group.getTrackFormat(track).sampleMimeType)
+                            }
+                        }
+                    if (player === it && isVod && !BuildConfig.IS_MOBILE && vodPreferPcm &&
+                        !vodAudioRecoveryAttempted && dolbyWasSelected &&
+                        (isAudioOutputFailure(error) || (VodAudioPolicy.isDolbyDigital(audioFormat) && isDecoderFailure(error)))
+                    ) {
+                        vodAudioRecoveryAttempted = true
+                        retryHandler.post { if (player === it) switchVodAudioOutput(false) }
+                        return
+                    }
                     if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                         scheduleRecovery("Volviendo al punto actual del directo…", immediate = retryAttempt == 0)
                         return
@@ -565,7 +613,7 @@ class PlayerActivity : ComponentActivity() {
                     }
                     if (isDecoderFailure(error)) {
                         val channel = channels.getOrNull(index) ?: return
-                        val isAudio = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType?.startsWith("audio/") == true
+                        val isAudio = audioFormat?.startsWith("audio/") == true
                         if (isAudio && currentAudioDecoderOverride != DecoderPreference.SOFTWARE) {
                             stabilityStore.recordAudioDecoderFailure(channel.id, error.errorCodeName)
                             currentAudioDecoderOverride = DecoderPreference.SOFTWARE
@@ -593,6 +641,8 @@ class PlayerActivity : ComponentActivity() {
                         captureVodPosition(it)
                         hasBeenReady = true
                         hint.text = when {
+                            isVod && !it.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO) ->
+                                "Sin pista de audio activa · abre Audio"
                             isVod -> "OK: controles de reproducción"
                             BuildConfig.IS_MOBILE -> "En directo"
                             else -> "OK: canales    →: controles    ↑↓: cambiar"
@@ -622,8 +672,34 @@ class PlayerActivity : ComponentActivity() {
             })
             playerView.player = it
         }
-        if (isVod && !vodStarted) promptResume() else play(index)
-        retryHandler.postDelayed(healthWatchdog, WATCHDOG_INTERVAL_MS)
+    }
+
+    private fun switchVodAudioOutput(preferPcm: Boolean) {
+        val previous = player ?: return
+        val item = previous.currentMediaItem ?: return
+        val position = previous.currentPosition.coerceAtLeast(0L)
+        val resume = previous.playWhenReady
+        val selection = previous.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
+        vodPreferPcm = preferPcm
+        cancelRecovery()
+        stableRunnable?.let(retryHandler::removeCallbacks)
+        stableRunnable = null
+        lastPlaybackPositionMs = C.TIME_UNSET
+        stagnantChecks = 0
+        bufferingSinceMs = 0L
+        playerView.player = null
+        player = null
+        previous.release()
+        initializePlayer()
+        player?.apply {
+            trackSelectionParameters = selection
+            setMediaItem(item, position)
+            playWhenReady = resume
+            prepare()
+        }
+        hint.text = if (preferPcm) "Probando compatibilidad Dolby…" else "Probando salida de audio automática…"
+        showBanner(autoHide = true)
     }
 
     private fun play(newIndex: Int) {
@@ -902,6 +978,13 @@ class PlayerActivity : ComponentActivity() {
         )
     }
 
+    private fun isAudioOutputFailure(error: PlaybackException): Boolean = error.errorCode in setOf(
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED,
+    )
+
     private fun isDecoderFailure(error: PlaybackException): Boolean = error.errorCode in setOf(
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
         PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
@@ -979,6 +1062,8 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_VOD_SUBTITLE_ID = "vod_subtitle_id"
         private const val EXTRA_VOD_POSITION = "vod_position"
         private const val VOD_MAX_RETRIES = 3
+        private const val VOD_PREFER_PCM = "vod_prefer_pcm"
+        private const val VOD_AUDIO_RECOVERED = "vod_audio_recovered"
         const val EXTRA_FALLBACK_CHANNEL_IDS = "fallback_channel_ids"
         private const val WATCHDOG_INTERVAL_MS = 5_000L
         private const val MAX_BUFFERING_MS = 40_000L
