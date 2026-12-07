@@ -1,0 +1,58 @@
+name: Publish Fire TV audio preview 0.17.2
+on:
+  push:
+    branches: ['publish/fire-tv-audio-preview-0.17.2']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '60eda8f0c1532f927ad6146a5a8a4cf75a404f40'
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-36" "build-tools;36.1.0"
+      - name: Test and assemble separate Fire TV preview
+        run: ./gradlew -PfireTvAudioPreview=true testTvDebugUnitTest testMobileDebugUnitTest assembleTvDebug --no-daemon
+      - name: Verify the preview package and signature
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/36.1.0"
+          apk=app/build/outputs/apk/tv/debug/app-tv-debug.apk
+          "$sdk/aapt" dump badging "$apk" | grep -F "package: name='dev.openstream.tv.audiopreview' versionCode='26'"
+          "$sdk/apksigner" verify --verbose "$apk"
+          mkdir publish
+          cp "$apk" publish/OpenStreamTV-0.17.2-fire-tv-audio-preview.apk
+          cd publish
+          sha256sum *.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenStreamTV-Fire-TV-audio-preview
+          path: publish/
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenStreamTV-Fire-TV-audio-preview
+      - name: Publish preview without replacing the stable version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          gh release create v0.17.2-fire-tv-audio-preview OpenStreamTV-0.17.2-fire-tv-audio-preview.apk SHA256SUMS.txt \
+            --target '60eda8f0c1532f927ad6146a5a8a4cf75a404f40' --prerelease --latest=false \
+            --title 'OpenStream TV 0.17.2 · Fire TV Audio Preview' \
+            --notes 'Prueba de audio DRM-free AC-3/E-AC-3 en películas y series. Se instala al lado de OpenStream TV, no lo sustituye ni comparte listas. En reproducción, pulsa OK y abre Audio para ver el códec o cambiar la salida. Pendiente de validar con hardware Fire TV y las fuentes afectadas. No se modifica la versión estable ni el canal de actualizaciones.'
