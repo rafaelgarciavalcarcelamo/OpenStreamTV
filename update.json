@@ -1,0 +1,9 @@
+{
+  "versionCode": 29,
+  "versionName": "0.17.5-fire-tv",
+  "apkUrl": "https://github.com/rafaelgarciavalcarcelamo/OpenStreamTV/releases/download/v0.17.5-fire-tv-audio-preview/OpenStreamTV-0.17.5-fire-tv-audio-preview.apk",
+  "sha256": "e7a83b2ae47e455333cbb2ad671b6d6b7837df7c6cb28686eed10b40fe2ef5e9",
+  "packageName": "dev.openstream.tv.firetvaudiopreview",
+  "signerSha256": "b3f64fa00af975ce0344edb395730ef8989c603fe8a524c6ddf319bdc007b205",
+  "notes": "Decodificación E-AC-3 por software para películas y series en Fire TV."
+}
