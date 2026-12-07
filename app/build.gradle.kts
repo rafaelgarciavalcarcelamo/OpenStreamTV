@@ -14,20 +14,29 @@ android {
         versionCode = 23
         versionName = "0.16.0"
 
+        buildConfigField("String", "UPDATE_CHANNEL", "\"stable\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     val fireTvPlaybackPreview = providers.gradleProperty("fireTvPlaybackPreview").orNull == "true"
+    val fireTvLegacyUpgrade = providers.gradleProperty("fireTvLegacyUpgrade").orNull == "true"
+    require(!fireTvPlaybackPreview || !fireTvLegacyUpgrade) { "Choose one Fire TV update channel" }
 
     buildFeatures { buildConfig = true }
     flavorDimensions += "device"
     productFlavors {
         create("tv") {
             dimension = "device"
-            versionCode = 27
-            versionName = "0.17.3-fire-tv"
-            manifestPlaceholders["openStreamTvLabel"] = if (fireTvPlaybackPreview) "OpenStream TV Player Preview" else "OpenStream TV"
-            if (fireTvPlaybackPreview) applicationIdSuffix = ".playerpreview"
+            versionCode = 28
+            versionName = "0.17.4-fire-tv"
+            manifestPlaceholders["openStreamTvLabel"] = if (fireTvPlaybackPreview) "OpenStream Fire TV Preview" else "OpenStream TV"
+            if (fireTvPlaybackPreview) applicationIdSuffix = ".firetvpreview"
+            val channel = when {
+                fireTvPlaybackPreview -> "fire-tv-preview"
+                fireTvLegacyUpgrade -> "fire-tv-legacy"
+                else -> "stable"
+            }
+            buildConfigField("String", "UPDATE_CHANNEL", "\"$channel\"")
             buildConfigField("boolean", "IS_MOBILE", "false")
         }
         create("mobile") {
@@ -48,6 +57,11 @@ android {
     val releaseStorePassword = System.getenv("OPENSTREAM_RELEASE_STORE_PASSWORD")
     val releaseKeyPassword = System.getenv("OPENSTREAM_RELEASE_KEY_PASSWORD")
     val releaseKeyAlias = System.getenv("OPENSTREAM_RELEASE_KEY_ALIAS") ?: "openstreamtv"
+    if (fireTvLegacyUpgrade) {
+        require(!releaseStoreFile.isNullOrBlank() && file(releaseStoreFile).isFile &&
+            !releaseStorePassword.isNullOrBlank() && !releaseKeyPassword.isNullOrBlank()
+        ) { "Legacy Fire TV builds require the original signing configuration" }
+    }
     if (
         !releaseStoreFile.isNullOrBlank() &&
         !releaseStorePassword.isNullOrBlank() &&

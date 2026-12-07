@@ -4,9 +4,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import dev.openstream.tv.BuildConfig
 import dev.openstream.tv.data.Preferences
 import okhttp3.Call
 import okhttp3.Callback
@@ -16,6 +18,7 @@ import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
@@ -23,6 +26,8 @@ data class AppUpdateInfo(
     val versionName: String,
     val apkUrl: String,
     val notes: String,
+    val packageName: String = "",
+    val signerSha256: String = "",
 )
 
 object AppUpdateManifest {
@@ -33,6 +38,8 @@ object AppUpdateManifest {
             versionName = json.getString("versionName").trim(),
             apkUrl = json.getString("apkUrl").trim(),
             notes = json.optString("notes").trim(),
+            packageName = json.optString("packageName").trim(),
+            signerSha256 = json.optString("signerSha256").trim(),
         ).also {
             require(it.versionCode > 0) { "versionCode inválido" }
             require(it.versionName.isNotBlank()) { "versionName vacío" }
@@ -55,8 +62,14 @@ class AppUpdateChecker(
         val now = System.currentTimeMillis()
         if (!force && now - preferences.lastSuccessfulUpdateCheckMs < CHECK_INTERVAL_MS) return
 
+        if (force) showToast("Buscando actualizaciones…")
         val request = Request.Builder()
-            .url(MANIFEST_URL)
+            .url(when (BuildConfig.UPDATE_CHANNEL) {
+                "fire-tv-preview" -> FIRE_TV_MANIFEST_URL
+                "fire-tv-legacy" -> FIRE_TV_LEGACY_MANIFEST_URL
+                else -> MANIFEST_URL
+            })
+            .apply { if (force) header("Cache-Control", "no-cache") }
             .header("Accept", "application/json")
             .header("User-Agent", "OpenStreamTV/$currentVersionName")
             .build()
@@ -79,13 +92,52 @@ class AppUpdateChecker(
                     preferences.lastSuccessfulUpdateCheckMs = System.currentTimeMillis()
                     activity.runOnUiThread {
                         if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                        if (info.versionCode > currentVersionCode) showUpdateDialog(info)
-                        else if (force) Toast.makeText(activity, "Ya tienes la última versión", Toast.LENGTH_SHORT).show()
+                        val channel = when (BuildConfig.UPDATE_CHANNEL) {
+                            "fire-tv-preview" -> "Fire TV Preview"
+                            "fire-tv-legacy" -> "Fire TV"
+                            else -> "estable"
+                        }
+                        val compatible = BuildConfig.UPDATE_CHANNEL == "stable" || UpdateCompatibility.matches(
+                            activity.packageName, installedSignatures(), info.packageName, info.signerSha256,
+                        )
+                        when {
+                            !compatible && force -> showStatus(
+                                "No hay una actualización compatible",
+                                "Instalada: $currentVersionName. El paquete o la firma del canal $channel no coincide.",
+                            )
+                            !compatible -> Unit
+                            info.versionCode > currentVersionCode -> showUpdateDialog(info)
+                            force -> showStatus(
+                                "Estás al día en este canal",
+                                "Instalada: $currentVersionName\nPublicada: ${info.versionName}\nCanal: $channel",
+                            )
+                            else -> Unit
+                        }
                     }
                 }
             }
         })
     }
+
+    private fun showStatus(title: String, message: String) {
+        AlertDialog.Builder(activity).setTitle(title).setMessage(message).setPositiveButton("Cerrar", null).show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedSignatures(): Set<String> = runCatching {
+        val pm = activity.packageManager
+        val signatures = if (Build.VERSION.SDK_INT >= 28) {
+            pm.getPackageInfo(activity.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                .signingInfo?.apkContentsSigners
+        } else {
+            pm.getPackageInfo(activity.packageName, PackageManager.GET_SIGNATURES).signatures
+        }
+        signatures.orEmpty().map { signature ->
+            MessageDigest.getInstance("SHA-256").digest(signature.toByteArray()).joinToString("") {
+                "%02x".format(it.toInt() and 0xff)
+            }
+        }.toSet()
+    }.getOrDefault(emptySet())
 
     private fun showUpdateDialog(info: AppUpdateInfo) {
         val details = buildString {
@@ -95,7 +147,7 @@ class AppUpdateChecker(
         AlertDialog.Builder(activity)
             .setTitle("Nueva versión disponible")
             .setMessage(details)
-            .setPositiveButton("Actualizar") { _, _ -> openDownload(info.apkUrl) }
+            .setPositiveButton("Abrir descarga") { _, _ -> openDownload(info.apkUrl) }
             .setNegativeButton("Más tarde", null)
             .show()
     }
@@ -124,6 +176,10 @@ class AppUpdateChecker(
     companion object {
         private const val MANIFEST_URL =
             "https://raw.githubusercontent.com/rafaelgarciavalcarcelamo/OpenStreamTV/main/update.json"
+        private const val FIRE_TV_MANIFEST_URL =
+            "https://raw.githubusercontent.com/rafaelgarciavalcarcelamo/OpenStreamTV/fire-tv-preview-feed/update.json"
+        private const val FIRE_TV_LEGACY_MANIFEST_URL =
+            "https://raw.githubusercontent.com/rafaelgarciavalcarcelamo/OpenStreamTV/fire-tv-legacy-feed/update.json"
         private const val CHECK_INTERVAL_MS = 24L * 60L * 60L * 1_000L
     }
 }

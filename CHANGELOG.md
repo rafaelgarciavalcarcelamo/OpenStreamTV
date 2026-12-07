@@ -1,5 +1,12 @@
 # Historial de cambios
 
+## 0.17.4-fire-tv
+
+- La barra aparece al empezar una película o episodio y se abre desde el mando con OK o ↓.
+- Modo PCM compatible con mezcla estéreo para audio multicanal 3–6, y diagnóstico de códec de pistas que el equipo no admite.
+- Icono PNG de lanzador y banner TV declarados de forma explícita.
+- Catálogo de actualizaciones propio para Fire TV Preview, con comprobación del paquete, firma y canal visible.
+
 ## 0.17.3-fire-tv
 
 - Barra de reproducción para películas y series: posición y duración total, navegación con mando y arrastre en pantallas táctiles.

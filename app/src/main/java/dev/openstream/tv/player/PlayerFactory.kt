@@ -5,6 +5,8 @@ import android.os.Build
 import androidx.media3.common.C
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -98,9 +100,21 @@ object PlayerFactory {
                         return super.getFormatSupport(config)
                     }
                 }
+                val stereoMix = ChannelMixingAudioProcessor().apply {
+                    // Android channel order: use Media3's surround-to-stereo coefficients.
+                    for (channels in 1..32) {
+                        val matrix = if (channels in 3..6) {
+                            ChannelMixingMatrix.createForConstantPower(channels, 2).scaleBy(0.7f)
+                        } else {
+                            ChannelMixingMatrix.createForConstantGain(channels, channels)
+                        }
+                        putChannelMixingMatrix(matrix)
+                    }
+                }
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(enableFloatOutput)
-                    .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                    .setEnableFloatOutput(false)
+                    .setAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                    .setAudioProcessors(arrayOf(stereoMix))
                     .setAudioOutputProvider(pcmPreferredOutput)
                     .build()
             }

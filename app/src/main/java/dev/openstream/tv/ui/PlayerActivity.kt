@@ -82,6 +82,8 @@ class PlayerActivity : ComponentActivity() {
     private var vodTotal: TextView? = null
     private var vodSeekHint: TextView? = null
     private var vodScrubPlayer: Player? = null
+    private var vodControlsIntroduced = false
+    private val dismissIntroControls = Runnable { hideTvControls() }
     private val vodHistory by lazy { VodHistory(this) }
     private var vodPositionMs = 0L
     private var vodLastSavedMs = 0L
@@ -546,7 +548,7 @@ class PlayerActivity : ComponentActivity() {
         val dialog = AlertDialog.Builder(this).setTitle(if (subtitles) "Subtítulos" else "Idioma de audio")
             .setNegativeButton("Cerrar", null)
         if (!subtitles && isVod && !BuildConfig.IS_MOBILE) {
-            dialog.setNeutralButton(if (vodPreferPcm) "Salida automática" else "Compatibilidad Dolby") { _, _ ->
+            dialog.setNeutralButton(if (vodPreferPcm) "Salida automática" else "PCM compatible") { _, _ ->
                 if (player === current) {
                     vodAudioRecoveryAttempted = true
                     switchVodAudioOutput(!vodPreferPcm)
@@ -558,7 +560,13 @@ class PlayerActivity : ComponentActivity() {
                 subtitles -> "No hay pistas de subtítulos disponibles."
                 current.playbackState != Player.STATE_READY -> "Esperando a que carguen las pistas de audio."
                 trackGroups.isEmpty() -> "La fuente no ha proporcionado pistas de audio."
-                else -> "Este dispositivo no puede reproducir las pistas de audio disponibles."
+                else -> {
+                    val codecs = trackGroups.flatMap { group ->
+                        (0 until group.length).mapNotNull { group.getTrackFormat(it).sampleMimeType }
+                    }.distinct().joinToString(", ") { it.substringAfter('/') }
+                    if (codecs.isBlank()) "Este dispositivo no puede reproducir las pistas disponibles."
+                    else "Este dispositivo no puede reproducir estas pistas: $codecs."
+                }
             }
             dialog.setMessage(message).show()
             return
@@ -804,6 +812,15 @@ class PlayerActivity : ComponentActivity() {
                             else -> "OK: canales    →: controles    ↑↓: cambiar"
                         }
                         showBanner(autoHide = true)
+                        if (isVod && !BuildConfig.IS_MOBILE && !vodControlsIntroduced &&
+                            it.duration > 0 && canSeekVod(it)
+                        ) {
+                            vodControlsIntroduced = true
+                            if (touchControls?.visibility != View.VISIBLE) {
+                                showTvControls()
+                                retryHandler.postDelayed(dismissIntroControls, 5_000L)
+                            }
+                        }
                     } else if (playbackState == Player.STATE_BUFFERING) {
                         stableRunnable?.let(retryHandler::removeCallbacks)
                         stableRunnable = null
@@ -854,7 +871,7 @@ class PlayerActivity : ComponentActivity() {
             playWhenReady = resume
             prepare()
         }
-        hint.text = if (preferPcm) "Probando compatibilidad Dolby…" else "Probando salida de audio automática…"
+        hint.text = if (preferPcm) "Probando salida PCM compatible…" else "Probando salida de audio automática…"
         showBanner(autoHide = true)
     }
 
@@ -920,6 +937,11 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        retryHandler.removeCallbacks(dismissIntroControls)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (isVod && keyCode in setOf(KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)) {
             if (event?.repeatCount == 0) skipVod(if (keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) -10_000L else 10_000L)
@@ -932,7 +954,7 @@ class PlayerActivity : ComponentActivity() {
             }
             if (touchControls?.visibility == View.VISIBLE) return super.onKeyDown(keyCode, event)
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
-                (isVod && keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU))) {
+                (isVod && keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_DPAD_DOWN))) {
                 if (event?.repeatCount == 0) showTvControls()
                 return true
             }
