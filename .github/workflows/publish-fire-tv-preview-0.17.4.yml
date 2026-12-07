@@ -27,10 +27,18 @@ jobs:
           apk=app/build/outputs/apk/tv/debug/app-tv-debug.apk
           "$sdk/aapt" dump badging "$apk" > badging.txt
           grep -F "package: name='dev.openstream.tv.firetvpreview' versionCode='28'" badging.txt
-          grep -E "application-icon-[0-9]+:'.*fire_tv_icon.*png" badging.txt || {
-            unzip -Z1 "$apk" > assets.txt
-            grep -E "fire_tv_icon.*png" assets.txt
-          }
+          "$sdk/aapt" dump xmltree "$apk" AndroidManifest.xml > manifest.txt
+          grep -F 'android:banner' manifest.txt
+          python - "$apk" <<'PY'
+          import re,struct,sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              def size(name):
+                  h = z.read(name)[:24]
+                  return struct.unpack(">II",h[16:24]) if h[:8] == b"\x89PNG\r\n\x1a\n" else (0,0)
+              paths = re.findall(r"^application-icon-\d+:'([^']+)'", open("badging.txt").read(), re.M)
+              assert any(w == h and w >= 48 for w,h in (size(p) for p in paths)), paths
+              assert any(size(p)==(320,180) for p in z.namelist() if p.endswith(".png"))
+          PY
           mkdir payload
           name=OpenStreamTV-0.17.4-fire-tv-preview.apk
           cp "$apk" "payload/$name"
