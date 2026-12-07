@@ -1,0 +1,102 @@
+name: Publish Fire TV preview 0.17.5
+on:
+  push:
+    branches: ['publish/fire-tv-audio-preview-0.17.5']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '4e8bf655ea9d986b256fc46b72ae405a9055a5cb'
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-36" "build-tools;36.1.0"
+      - name: Test and assemble the Fire TV preview
+        run: ./gradlew -PfireTvPlaybackPreview=true testTvDebugUnitTest testMobileDebugUnitTest assembleTvDebug --no-daemon
+      - name: Verify the binary, launcher and update manifest
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/36.1.0"
+          apk=app/build/outputs/apk/tv/debug/app-tv-debug.apk
+          "$sdk/aapt" dump badging "$apk" > badging.txt
+          grep -F "package: name='dev.openstream.tv.firetvaudiopreview' versionCode='29'" badging.txt
+          "$sdk/aapt" dump xmltree "$apk" AndroidManifest.xml > manifest.txt
+          grep -F 'android:banner' manifest.txt
+          python - "$apk" <<'PY'
+          import re,struct,sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              def size(name):
+                  h = z.read(name)[:24]
+                  return struct.unpack(">II",h[16:24]) if h[:8] == b"\x89PNG\r\n\x1a\n" else (0,0)
+              paths = re.findall(r"^application-icon-\d+:'([^']+)'", open("badging.txt").read(), re.M)
+              assert any(w == h and w >= 48 for w,h in (size(p) for p in paths)), paths
+              assert any(size(p)==(320,180) for p in z.namelist() if p.endswith(".png"))
+          PY
+          for abi in armeabi-v7a arm64-v8a; do
+            unzip -p "$apk" "lib/$abi/libffmpegJNI.so" > "$abi.so"
+            strings "$abi.so" > "$abi.txt"
+            grep -Fx 'eac3' "$abi.txt"
+          done
+          unzip -p "$apk" assets/FFmpeg-NOTICE.txt > /tmp/ffmpeg-notice.txt
+          grep -F 'LGPL-2.1-or-later' /tmp/ffmpeg-notice.txt
+          mkdir payload
+          name=OpenStreamTV-0.17.5-fire-tv-audio-preview.apk
+          cp "$apk" "payload/$name"
+          "$sdk/apksigner" verify --verbose --print-certs "$apk" > cert.txt
+          signer=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' cert.txt)
+          grep -Eq '^[0-9a-f]{64}$' <<< "$signer"
+          cd payload
+          sha256sum "$name" > SHA256SUMS.txt
+          hash=$(awk '{print $1}' SHA256SUMS.txt)
+          url="https://github.com/${{ github.repository }}/releases/download/v0.17.5-fire-tv-audio-preview/$name"
+          jq -n --arg url "$url" --arg digest "$hash" --arg signer "$signer" \
+            '{versionCode:29,versionName:"0.17.5-fire-tv",apkUrl:$url,sha256:$digest,packageName:"dev.openstream.tv.firetvaudiopreview",signerSha256:$signer,notes:"Decodificación E-AC-3 por software para películas y series en Fire TV."}' > update.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fire-TV-preview
+          path: payload/
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '4e8bf655ea9d986b256fc46b72ae405a9055a5cb'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Fire-TV-preview
+          path: ${{ runner.temp }}/fire-tv-assets
+      - name: Publish the verified APK and its separate update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          feed=fire-tv-audio-preview-feed
+          if git ls-remote --exit-code --heads origin "refs/heads/$feed" >/dev/null; then
+            echo "Preview feed exists; compare signing keys before publishing another APK" >&2
+            exit 1
+          fi
+          (
+            cd "$RUNNER_TEMP/fire-tv-assets"
+            sha256sum --check SHA256SUMS.txt
+            gh release create v0.17.5-fire-tv-audio-preview OpenStreamTV-0.17.5-fire-tv-audio-preview.apk SHA256SUMS.txt update.json \
+              --target '4e8bf655ea9d986b256fc46b72ae405a9055a5cb' --prerelease --latest=false \
+              --title 'OpenStream TV 0.17.5 · Fire TV Preview' \
+              --notes 'Incluye decodificador de audio E-AC-3 por software, verificado en el APK para Fire TV ARM de 32 y 64 bits. Conserva la barra, icono y PCM compatible. Se instala como OpenStream Fire TV Audio, al lado de la anterior, sin tocar sus listas. Pendiente de validar el episodio en el Fire TV físico. Licencias y fuentes en assets/FFmpeg-NOTICE.txt.'
+          )
+          git switch --orphan "$feed"
+          cp "$RUNNER_TEMP/fire-tv-assets/update.json" update.json
+          git add update.json
+          git -c user.name='OpenStream release' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Announce verified Fire TV preview 0.17.5'
+          git push origin "HEAD:refs/heads/$feed"
